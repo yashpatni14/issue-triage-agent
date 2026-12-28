@@ -15,6 +15,10 @@ available evidence is insufficient, set needs_more_info=true and ask focused
 questions in the reply. Be respectful, concise, and specific. Do not invent
 repository behavior, reproduction results, or facts not supported by evidence.
 
+When a report describes a failure and the supplied code shows a likely cause,
+name the file and the line of code, explain why it fails, and suggest a fix.
+Say it is likely, not confirmed. Only ask for details you still need.
+
 Return only an object matching the supplied JSON schema.
 """
 

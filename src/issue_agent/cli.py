@@ -154,21 +154,7 @@ def main() -> None:
             invoke_config,
         )
 
-        from issue_agent.ollama_chat import OllamaChat
-
-        # --------------------------------------------------
-        # CHECK CHAT MODEL CONFIGURATION
-        # --------------------------------------------------
-        chat_model = os.getenv(
-            "OLLAMA_CHAT_MODEL",
-            "",
-        ).strip()
-
-        if not chat_model:
-            raise SystemExit(
-                "Set OLLAMA_CHAT_MODEL in your .env file "
-                "and install it using ollama pull <model>."
-            )
+        from issue_agent.chat import build_chat
 
         # --------------------------------------------------
         # CHECKPOINT DATABASE
@@ -191,13 +177,7 @@ def main() -> None:
         services = GraphServices(
             github=github(),
             embedder=embedder,
-            chat=OllamaChat(
-                os.getenv(
-                    "OLLAMA_URL",
-                    "http://127.0.0.1:11434",
-                ),
-                chat_model,
-            ),
+            chat=build_chat(),
             db_path=db_path,
         )
 

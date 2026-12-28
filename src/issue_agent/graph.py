@@ -205,7 +205,10 @@ def _search_repo(
         code_evidence.append(
             {
                 "path": path,
-                "text": content[:MAX_CODE_CHARS],
+                "text": "\n".join(
+                    f"{number}: {line}"
+                    for number, line in enumerate(content[:MAX_CODE_CHARS].splitlines(), 1)
+                ),
             }
         )
 
