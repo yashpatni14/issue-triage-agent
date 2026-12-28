@@ -2,7 +2,7 @@
 
 Drafts labels and a reply for new GitHub issues. Nothing is posted without approval.
 
-Status: Milestones 1 and 2 (webhook receiver, read tools and index). No agent yet.
+Status: Milestones 1 and 2 are complete. Milestone 3 adds the draft-only LangGraph workflow; approval UI and GitHub writes are intentionally deferred to Milestone 4.
 
 ## Run locally
 
@@ -28,7 +28,7 @@ must only ever point at this webhook app, never at the future approval page.
 
 ## Read tools
 
-Needs `GITHUB_TOKEN` in `.env` and `ollama pull nomic-embed-text`.
+Needs `GITHUB_TOKEN` in `.env` and `ollama pull nomic-embed-text`. For drafts, also set `OLLAMA_CHAT_MODEL` to a chat model installed in Ollama and run `ollama pull <model>`.
 
     uv run --env-file .env python -m issue_agent.cli index
     uv run --env-file .env python -m issue_agent.cli search login crash
@@ -36,6 +36,34 @@ Needs `GITHUB_TOKEN` in `.env` and `ollama pull nomic-embed-text`.
 
 Secret-looking files, links, binaries and files over 50 KB are never indexed.
 The index is a snapshot: run `index` again after the repository changes.
+
+
+## Draft-only triage graph (Milestone 3)
+
+After indexing the sandbox repository, start a draft for an issue:
+
+    uv run --env-file .env python -m issue_agent.cli triage 7
+
+The graph loads the issue and allowed labels, retrieves similar indexed issues,
+searches indexed repository code, asks Ollama for a structured draft, validates
+all labels and evidence references, then pauses at a LangGraph interrupt. It
+prints the approval payload as JSON. No GitHub write operation exists in this
+milestone.
+
+The checkpoint is stored in `CHECKPOINT_DB_PATH` (default
+`data/checkpoints.db`). Resume a paused CLI run with the same thread ID:
+
+    uv run --env-file .env python -m issue_agent.cli resume issue-7 approve
+    uv run --env-file .env python -m issue_agent.cli resume issue-7 reject
+
+The thread ID is `issue-NUMBER` in this CLI demo. Reuse it when resuming; a new
+thread ID starts a new graph run. The approval node has no side effects because
+LangGraph reruns an interrupted node from its beginning on resume.
+
+Before syncing after this milestone's dependency changes, regenerate the lock:
+
+    uv lock
+    uv sync
 
 ## Security so far
 

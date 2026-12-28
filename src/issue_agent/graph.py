@@ -1,0 +1,508 @@
+
+"""Milestone 3 LangGraph workflow.
+
+This graph deliberately has no GitHub write operations.
+All triage decisions remain subject to human approval.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, TypedDict
+
+from langgraph.graph import END, START, StateGraph
+from langgraph.types import interrupt
+
+from issue_agent.index import read_file, search
+from issue_agent.schemas import ApprovalDecision, TriageDraft
+
+
+MAX_ISSUE_CHARS = 8_000
+MAX_SIMILAR_ISSUES = 3
+MAX_CODE_HITS = 5
+MAX_GRAPH_STEPS = 12
+
+
+# Phrases indicating that the reply asks the reporter
+# to provide additional diagnostic information.
+MORE_INFO_PATTERNS = (
+    r"\bplease provide\b",
+    r"\bcould you provide\b",
+    r"\bcan you provide\b",
+    r"\bplease share\b",
+    r"\bmore details\b",
+    r"\badditional information\b",
+    r"\bfurther information\b",
+    r"\berror message\b",
+    r"\berror logs?\b",
+    r"\bsteps to reproduce\b",
+    r"\bhow can we reproduce\b",
+    r"\bwhat happened\b",
+)
+
+
+class TriageState(TypedDict, total=False):
+    repo: str
+    issue_number: int
+    issue: dict[str, Any]
+    allowed_labels: list[str]
+
+    similar_issues: list[dict[str, Any]]
+    code_evidence: list[dict[str, str]]
+    read_evidence: dict[str, str]
+
+    draft: dict[str, Any]
+    evidence: list[str]
+
+    validation_errors: list[str]
+    approval: dict[str, Any]
+    error: str
+
+
+@dataclass(frozen=True)
+class GraphServices:
+    github: Any
+    embedder: Any
+    chat: Any
+    db_path: Path
+
+
+def _needs_more_info(reply: str, issue_body: str) -> bool:
+    """Determine whether the draft requests additional reporter information."""
+
+    if not issue_body.strip():
+        return True
+
+    text = reply.lower()
+
+    return any(
+        re.search(pattern, text)
+        for pattern in MORE_INFO_PATTERNS
+    )
+
+
+def _normalize_draft(
+    draft: TriageDraft,
+    issue: dict[str, Any],
+) -> TriageDraft:
+    """Keep the needs_more_info flag consistent with the reply."""
+
+    requires_info = (
+        draft.needs_more_info
+        or _needs_more_info(
+            draft.reply,
+            issue.get("body", ""),
+        )
+    )
+
+    return draft.model_copy(
+        update={
+            "needs_more_info": requires_info,
+        }
+    )
+
+
+def _load_issue(
+    state: TriageState,
+    services: GraphServices,
+) -> dict:
+    """Retrieve and normalize the GitHub issue."""
+
+    issue = services.github.issue(
+        int(state["issue_number"])
+    )
+
+    issue = {
+        "number": int(issue["number"]),
+        "title": str(issue["title"])[:500],
+        "body": str(issue.get("body") or "")[:MAX_ISSUE_CHARS],
+    }
+
+    return {
+        "issue": issue,
+        "allowed_labels": services.github.labels(),
+    }
+
+
+def _find_similar_issues(
+    state: TriageState,
+    services: GraphServices,
+) -> dict:
+    """Find related previously indexed issues."""
+
+    issue = state["issue"]
+
+    query = (
+        f"{issue['title']}\n"
+        f"{issue['body']}"
+    )
+
+    hits = search(
+        services.db_path,
+        "issue",
+        query,
+        services.embedder,
+        k=MAX_SIMILAR_ISSUES,
+        exclude=str(issue["number"]),
+    )
+
+    similar = [
+        {
+            "number": str(hit["ref"]),
+            "text": hit["text"][:2000],
+        }
+        for hit in hits
+    ]
+
+    return {
+        "similar_issues": similar,
+    }
+
+
+def _search_repo(
+    state: TriageState,
+    services: GraphServices,
+) -> dict:
+    """Retrieve indexed source files and similar issue evidence."""
+
+    issue = state["issue"]
+
+    query = (
+        f"{issue['title']}\n"
+        f"{issue['body']}"
+    )
+
+    hits = search(
+        services.db_path,
+        "code",
+        query,
+        services.embedder,
+        k=MAX_CODE_HITS,
+    )
+
+    code_evidence: list[dict[str, str]] = []
+    read_evidence: dict[str, str] = {}
+
+    seen: set[str] = set()
+
+    for hit in hits:
+        path = str(hit["ref"])
+
+        if path in seen:
+            continue
+
+        seen.add(path)
+
+        content = read_file(
+            services.db_path,
+            path,
+        )
+
+        if content is None:
+            continue
+
+        # Keep complete retrieved content for evidence validation.
+        read_evidence[path] = content
+
+        # Limit model context size.
+        code_evidence.append(
+            {
+                "path": path,
+                "text": content[:5000],
+            }
+        )
+
+    # Similar issues are also valid evidence because
+    # they were retrieved by the issue search.
+    for hit in state.get("similar_issues", []):
+        number = str(hit["number"])
+
+        read_evidence[number] = str(
+            hit["text"]
+        )
+
+    return {
+        "code_evidence": code_evidence,
+        "read_evidence": read_evidence,
+    }
+
+
+def _draft(
+    state: TriageState,
+    services: GraphServices,
+) -> dict:
+    """Generate a structured draft using the chat model."""
+
+    draft = services.chat.draft(
+        state["issue"],
+        state["allowed_labels"],
+        state.get("similar_issues", []),
+        state.get("code_evidence", []),
+    )
+
+    if not isinstance(draft, TriageDraft):
+        draft = TriageDraft.model_validate(draft)
+
+    draft = _normalize_draft(
+        draft,
+        state["issue"],
+    )
+
+    return {
+        "draft": draft.model_dump(),
+        "evidence": draft.evidence,
+        "validation_errors": [],
+    }
+
+
+def _validate(
+    state: TriageState,
+) -> dict:
+    """Validate labels and ensure cited evidence was actually retrieved."""
+
+    draft = TriageDraft.model_validate(
+        state["draft"]
+    )
+
+    allowed = set(
+        state["allowed_labels"]
+    )
+
+    errors: list[str] = []
+
+    unknown = sorted(
+        set(draft.labels) - allowed
+    )
+
+    if unknown:
+        errors.append(
+            "Unknown labels: "
+            + ", ".join(unknown)
+        )
+
+    available_evidence = set(
+        state.get("read_evidence", {})
+    )
+
+    unread = sorted(
+        set(draft.evidence) - available_evidence
+    )
+
+    if unread:
+        errors.append(
+            "Evidence was not read: "
+            + ", ".join(unread)
+        )
+
+    if errors:
+        raise ValueError(
+            "; ".join(errors)
+        )
+
+    return {
+        "draft": draft.model_dump(),
+        "evidence": draft.evidence,
+        "validation_errors": [],
+    }
+
+
+def _wait_for_approval(
+    state: TriageState,
+) -> dict:
+    """Pause for human approval without performing external side effects."""
+
+    decision = interrupt(
+        {
+            "kind": "issue_triage_approval",
+            "issue": state["issue"],
+            "draft": state["draft"],
+            "allowed_labels": state["allowed_labels"],
+            "evidence": sorted(
+                state.get("read_evidence", {}).keys()
+            ),
+        },
+        response_schema=ApprovalDecision,
+    )
+
+    if not isinstance(
+        decision,
+        ApprovalDecision,
+    ):
+        decision = ApprovalDecision.model_validate(
+            decision
+        )
+
+    # ----------------------------------------------
+    # HUMAN EDIT
+    # ----------------------------------------------
+    if decision.action == "edit":
+
+        labels = (
+            decision.labels
+            if decision.labels is not None
+            else state["draft"]["labels"]
+        )
+
+        reply = (
+            decision.reply
+            if decision.reply is not None
+            else state["draft"]["reply"]
+        )
+
+        edited = TriageDraft.model_validate(
+            {
+                **state["draft"],
+                "labels": labels,
+                "reply": reply,
+            }
+        )
+
+        edited = _normalize_draft(
+            edited,
+            state["issue"],
+        )
+
+        allowed = set(
+            state["allowed_labels"]
+        )
+
+        unknown = sorted(
+            set(edited.labels) - allowed
+        )
+
+        available_evidence = set(
+            state.get("read_evidence", {})
+        )
+
+        unread = sorted(
+            set(edited.evidence) - available_evidence
+        )
+
+        if unknown or unread:
+            raise ValueError(
+                "Edited draft failed validation. "
+                f"Unknown labels: {unknown}; "
+                f"unread evidence: {unread}"
+            )
+
+        return {
+            "draft": edited.model_dump(),
+            "evidence": edited.evidence,
+            "approval": decision.model_dump(),
+        }
+
+    # ----------------------------------------------
+    # HUMAN APPROVAL OR REJECTION
+    # ----------------------------------------------
+
+    return {
+        "approval": decision.model_dump(),
+        "evidence": state["draft"]["evidence"],
+    }
+
+
+def build_graph(
+    services: GraphServices,
+    checkpointer,
+):
+    """Compile the graph with a durable or in-memory checkpointer."""
+
+    builder = StateGraph(
+        TriageState
+    )
+
+    builder.add_node(
+        "load_issue",
+        lambda state: _load_issue(
+            state,
+            services,
+        ),
+    )
+
+    builder.add_node(
+        "find_similar_issues",
+        lambda state: _find_similar_issues(
+            state,
+            services,
+        ),
+    )
+
+    builder.add_node(
+        "search_repo",
+        lambda state: _search_repo(
+            state,
+            services,
+        ),
+    )
+
+    builder.add_node(
+        "draft",
+        lambda state: _draft(
+            state,
+            services,
+        ),
+    )
+
+    builder.add_node(
+        "validate",
+        _validate,
+    )
+
+    builder.add_node(
+        "wait_for_approval",
+        _wait_for_approval,
+    )
+
+    builder.add_edge(
+        START,
+        "load_issue",
+    )
+
+    builder.add_edge(
+        "load_issue",
+        "find_similar_issues",
+    )
+
+    builder.add_edge(
+        "find_similar_issues",
+        "search_repo",
+    )
+
+    builder.add_edge(
+        "search_repo",
+        "draft",
+    )
+
+    builder.add_edge(
+        "draft",
+        "validate",
+    )
+
+    builder.add_edge(
+        "validate",
+        "wait_for_approval",
+    )
+
+    builder.add_edge(
+        "wait_for_approval",
+        END,
+    )
+
+    return builder.compile(
+        checkpointer=checkpointer
+    )
+
+
+def invoke_config(
+    thread_id: str,
+) -> dict:
+    """Return common bounded invocation configuration."""
+
+    return {
+        "configurable": {
+            "thread_id": thread_id,
+        },
+        "recursion_limit": MAX_GRAPH_STEPS,
+    }

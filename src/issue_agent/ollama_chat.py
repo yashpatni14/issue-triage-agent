@@ -1,0 +1,50 @@
+"""Small Ollama chat adapter; uses the existing httpx dependency."""
+
+import json
+
+import httpx
+
+from issue_agent.prompts import SYSTEM_PROMPT, build_user_prompt
+from issue_agent.schemas import TriageDraft
+
+
+class OllamaChat:
+    def __init__(self, url: str, model: str, timeout: float = 120.0):
+        if not model:
+            raise ValueError("Set OLLAMA_CHAT_MODEL to an installed Ollama chat model.")
+        self.url = url.rstrip("/")
+        self.model = model
+        self.timeout = timeout
+
+    def draft(
+        self,
+        issue: dict,
+        allowed_labels: list[str],
+        similar_issues: list[dict],
+        code_evidence: list[dict],
+    ) -> TriageDraft:
+        user_prompt = build_user_prompt(
+            issue,
+            allowed_labels,
+            similar_issues,
+            code_evidence,
+            TriageDraft.model_json_schema(),
+        )
+        response = httpx.post(
+            f"{self.url}/api/chat",
+            json={
+                "model": self.model,
+                "stream": False,
+                "format": TriageDraft.model_json_schema(),
+                "options": {"temperature": 0, "num_predict": 900},
+                "messages": [
+                    {"role": "system", "content": SYSTEM_PROMPT},
+                    {"role": "user", "content": user_prompt[:24000]},
+                ],
+            },
+            timeout=self.timeout,
+        )
+        response.raise_for_status()
+        content = response.json()["message"]["content"]
+        # Strict schema validation happens again in Pydantic, not in the prompt.
+        return TriageDraft.model_validate(json.loads(content))
