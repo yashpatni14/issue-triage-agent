@@ -36,7 +36,7 @@ class OllamaChat:
                 "model": self.model,
                 "stream": False,
                 "format": TriageDraft.model_json_schema(),
-                "options": {"temperature": 0, "num_predict": 900},
+                "options": {"temperature": 0, "num_predict": 900, "num_ctx": 4096},
                 "messages": [
                     {"role": "system", "content": SYSTEM_PROMPT},
                     {"role": "user", "content": user_prompt[:24000]},
@@ -45,6 +45,7 @@ class OllamaChat:
             timeout=self.timeout,
         )
         response.raise_for_status()
+        print("Prompt tokens:", response.json().get("prompt_eval_count"))
         content = response.json()["message"]["content"]
         # Strict schema validation happens again in Pydantic, not in the prompt.
         return TriageDraft.model_validate(json.loads(content))

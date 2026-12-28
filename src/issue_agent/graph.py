@@ -19,27 +19,21 @@ from issue_agent.index import read_file, search
 from issue_agent.schemas import ApprovalDecision, TriageDraft
 
 
-MAX_ISSUE_CHARS = 8_000
+MAX_ISSUE_CHARS = 3_000
 MAX_SIMILAR_ISSUES = 3
-MAX_CODE_HITS = 5
+MAX_CODE_HITS = 3
+MAX_CODE_CHARS = 1_500
+MAX_SIMILAR_CHARS = 500
 MAX_GRAPH_STEPS = 12
 
 
-# Phrases indicating that the reply asks the reporter
-# to provide additional diagnostic information.
+# Phrases that actually ask the reporter for something.
 MORE_INFO_PATTERNS = (
-    r"\bplease provide\b",
-    r"\bcould you provide\b",
-    r"\bcan you provide\b",
-    r"\bplease share\b",
-    r"\bmore details\b",
-    r"\badditional information\b",
-    r"\bfurther information\b",
-    r"\berror message\b",
-    r"\berror logs?\b",
-    r"\bsteps to reproduce\b",
+    r"\bplease (provide|share|send|attach|include|confirm)\b",
+    r"\b(could|can|would) you\b",
+    r"\bwe need (more|additional|further)\b",
+    r"\bwhat (happens|happened|did you)\b",
     r"\bhow can we reproduce\b",
-    r"\bwhat happened\b",
 )
 
 
@@ -123,6 +117,7 @@ def _load_issue(
     return {
         "issue": issue,
         "allowed_labels": services.github.labels(),
+        "approval": None,  # forget any decision from an earlier run
     }
 
 
@@ -151,7 +146,7 @@ def _find_similar_issues(
     similar = [
         {
             "number": str(hit["ref"]),
-            "text": hit["text"][:2000],
+            "text": hit["text"][:MAX_SIMILAR_CHARS],
         }
         for hit in hits
     ]
@@ -210,7 +205,7 @@ def _search_repo(
         code_evidence.append(
             {
                 "path": path,
-                "text": content[:5000],
+                "text": content[:MAX_CODE_CHARS],
             }
         )
 
@@ -260,51 +255,36 @@ def _draft(
 def _validate(
     state: TriageState,
 ) -> dict:
-    """Validate labels and ensure cited evidence was actually retrieved."""
+    """Drop invented labels and evidence, and tell the approver."""
 
-    draft = TriageDraft.model_validate(
-        state["draft"]
-    )
+    draft = TriageDraft.model_validate(state["draft"])
+    allowed = set(state["allowed_labels"])
+    available = set(state.get("read_evidence", {}))
 
-    allowed = set(
-        state["allowed_labels"]
-    )
+    labels = [name for name in draft.labels if name in allowed]
 
-    errors: list[str] = []
+    evidence = []
+    unread = []
+    for item in draft.evidence:
+        ref = item if item in available else item.lstrip("#")
+        if ref not in available:
+            unread.append(item)
+        elif ref not in evidence:
+            evidence.append(ref)
 
-    unknown = sorted(
-        set(draft.labels) - allowed
-    )
-
+    errors = []
+    unknown = sorted(set(draft.labels) - allowed)
     if unknown:
-        errors.append(
-            "Unknown labels: "
-            + ", ".join(unknown)
-        )
-
-    available_evidence = set(
-        state.get("read_evidence", {})
-    )
-
-    unread = sorted(
-        set(draft.evidence) - available_evidence
-    )
-
+        errors.append("Removed unknown labels: " + ", ".join(unknown))
     if unread:
-        errors.append(
-            "Evidence was not read: "
-            + ", ".join(unread)
-        )
+        errors.append("Removed evidence that was not read: " + ", ".join(unread))
 
-    if errors:
-        raise ValueError(
-            "; ".join(errors)
-        )
+    draft = draft.model_copy(update={"labels": labels, "evidence": evidence})
 
     return {
         "draft": draft.model_dump(),
-        "evidence": draft.evidence,
-        "validation_errors": [],
+        "evidence": evidence,
+        "validation_errors": errors,
     }
 
 
@@ -318,6 +298,7 @@ def _wait_for_approval(
             "kind": "issue_triage_approval",
             "issue": state["issue"],
             "draft": state["draft"],
+            "validation_errors": state.get("validation_errors", []),
             "allowed_labels": state["allowed_labels"],
             "evidence": sorted(
                 state.get("read_evidence", {}).keys()

@@ -280,6 +280,11 @@ def main() -> None:
                         "Run triage first."
                     )
 
+                if not graph.get_state(config).next:
+                    raise SystemExit(
+                        f"Thread '{thread_id}' is already finished."
+                    )
+
                 print(
                     f"\nResuming thread: {thread_id}"
                 )

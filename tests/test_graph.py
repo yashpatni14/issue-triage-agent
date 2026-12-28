@@ -212,41 +212,39 @@ def test_needs_more_info_false_when_no_information_is_requested(tmp_path):
     assert result["draft"]["needs_more_info"] is False
 
 
-def test_unknown_label_is_rejected_before_interrupt():
+def test_unknown_label_is_removed_and_reported():
     from issue_agent.graph import _validate
 
-    with pytest.raises(
-        ValueError,
-        match="Unknown labels",
-    ):
-        _validate({
-            "draft": {
-                "labels": ["admin"],
-                "reply": "Please provide logs.",
-                "evidence": ["auth.py"],
-                "confidence": 0.5,
-                "needs_more_info": True,
-            },
-            "allowed_labels": ["bug"],
-            "read_evidence": {"auth.py": "source"},
-        })
+    result = _validate({
+        "draft": {
+            "labels": ["admin"],
+            "reply": "Please provide logs.",
+            "evidence": ["auth.py"],
+            "confidence": 0.5,
+            "needs_more_info": True,
+        },
+        "allowed_labels": ["bug"],
+        "read_evidence": {"auth.py": "source"},
+    })
+
+    assert result["draft"]["labels"] == []
+    assert "admin" in result["validation_errors"][0]
 
 
-def test_unread_evidence_is_rejected(tmp_path):
+def test_unread_evidence_is_removed_and_reported():
     from issue_agent.graph import _validate
 
-    with pytest.raises(
-        ValueError,
-        match="Evidence was not read",
-    ):
-        _validate({
-            "draft": {
-                "labels": ["bug"],
-                "reply": "Please provide logs.",
-                "evidence": ["missing.py"],
-                "confidence": 0.5,
-                "needs_more_info": True,
-            },
-            "allowed_labels": ["bug"],
-            "read_evidence": {},
-        })
+    result = _validate({
+        "draft": {
+            "labels": ["bug"],
+            "reply": "Please provide logs.",
+            "evidence": ["missing.py"],
+            "confidence": 0.5,
+            "needs_more_info": True,
+        },
+        "allowed_labels": ["bug"],
+        "read_evidence": {},
+    })
+
+    assert result["evidence"] == []
+    assert "missing.py" in result["validation_errors"][0]

@@ -1,0 +1,36 @@
+from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.types import Command
+
+from issue_agent.graph import GraphServices, _needs_more_info, build_graph, invoke_config
+from test_graph import FakeChat, FakeEmbedder, FakeGitHub, seed_index
+
+
+def make(tmp_path, chat):
+    db = tmp_path / "app.db"
+    seed_index(db)
+    services = GraphServices(FakeGitHub(), FakeEmbedder(), chat, db)
+    return build_graph(services, InMemorySaver())
+
+
+def test_invented_values_are_removed_not_fatal(tmp_path):
+    chat = FakeChat(evidence=["#4", "nope.py"])
+    result = make(tmp_path, chat).invoke({"issue_number": 1}, invoke_config("t"))
+    payload = result["__interrupt__"][0].value
+
+    assert payload["draft"]["evidence"] == ["4"]
+    assert "nope.py" in payload["validation_errors"][0]
+
+
+def test_mentioning_an_error_message_is_not_asking():
+    assert not _needs_more_info("The error message shows a KeyError.", "text")
+    assert _needs_more_info("Please share the error message.", "text")
+
+
+def test_new_run_forgets_old_decision(tmp_path):
+    graph, config = make(tmp_path, FakeChat()), invoke_config("t")
+    graph.invoke({"issue_number": 1}, config)
+    graph.invoke(Command(resume={"action": "reject"}), config)
+    assert not graph.get_state(config).next
+
+    again = graph.invoke({"issue_number": 1}, config)
+    assert again["approval"] is None
