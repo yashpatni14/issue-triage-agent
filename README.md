@@ -2,7 +2,7 @@
 
 Drafts labels and a reply for new GitHub issues. Nothing is posted without approval.
 
-Status: Milestone 1 (webhook receiver). No agent yet.
+Status: Milestones 1 and 2 (webhook receiver, read tools and index). No agent yet.
 
 ## Run locally
 
@@ -25,6 +25,17 @@ Status: Milestone 1 (webhook receiver). No agent yet.
 
 The tunnel address changes on each restart, so update the webhook. The tunnel
 must only ever point at this webhook app, never at the future approval page.
+
+## Read tools
+
+Needs `GITHUB_TOKEN` in `.env` and `ollama pull nomic-embed-text`.
+
+    uv run --env-file .env python -m issue_agent.cli index
+    uv run --env-file .env python -m issue_agent.cli search login crash
+    uv run --env-file .env python -m issue_agent.cli read login.py
+
+Secret-looking files, links, binaries and files over 50 KB are never indexed.
+The index is a snapshot: run `index` again after the repository changes.
 
 ## Security so far
 
