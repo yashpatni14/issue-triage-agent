@@ -1,13 +1,13 @@
 
 """Milestone 3 LangGraph workflow.
 
-This graph deliberately has no GitHub write operations.
-All triage decisions remain subject to human approval.
+Only the post node writes to GitHub, and only after a human approves or edits.
 """
 
 from __future__ import annotations
 
 import re
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, TypedDict
@@ -38,6 +38,8 @@ MORE_INFO_PATTERNS = (
 
 
 class TriageState(TypedDict, total=False):
+    run_id: str
+    posted: bool
     repo: str
     issue_number: int
     issue: dict[str, Any]
@@ -118,6 +120,8 @@ def _load_issue(
         "issue": issue,
         "allowed_labels": services.github.labels(),
         "approval": None,  # forget any decision from an earlier run
+        "posted": False,
+        "run_id": uuid.uuid4().hex,
     }
 
 
@@ -387,6 +391,32 @@ def _wait_for_approval(
     }
 
 
+def _post(
+    state: TriageState,
+    services: GraphServices,
+) -> dict:
+    """Publish the approved draft. Safe to run again after a partial failure."""
+
+    number = state["issue"]["number"]
+    draft = TriageDraft.model_validate(state["draft"])
+    # Hidden in the rendered comment. It identifies this approval on a retry.
+    marker = f"<!-- issue-triage-agent:{state.get('run_id') or number} -->"
+
+    if not any(marker in body for body in services.github.comments(number)):
+        services.github.create_comment(number, f"{draft.reply[:7900]}\n\n{marker}")
+
+    labels = [name for name in draft.labels if name in state["allowed_labels"]]
+    if labels:
+        services.github.add_labels(number, labels)
+
+    return {"posted": True}
+
+
+def _after_approval(state: TriageState) -> str:
+    action = (state.get("approval") or {}).get("action")
+    return "post" if action in ("approve", "edit") else END
+
+
 def build_graph(
     services: GraphServices,
     checkpointer,
@@ -469,10 +499,18 @@ def build_graph(
         "wait_for_approval",
     )
 
-    builder.add_edge(
-        "wait_for_approval",
-        END,
+    builder.add_node(
+        "post",
+        lambda state: _post(state, services),
     )
+
+    builder.add_conditional_edges(
+        "wait_for_approval",
+        _after_approval,
+        ["post", END],
+    )
+
+    builder.add_edge("post", END)
 
     return builder.compile(
         checkpointer=checkpointer

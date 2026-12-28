@@ -1,0 +1,106 @@
+import re
+
+import pytest
+from fastapi.testclient import TestClient
+from langgraph.checkpoint.memory import InMemorySaver
+
+from issue_agent.approval import Runs, create_app
+from issue_agent.db import init_db, save_delivery
+from issue_agent.graph import GraphServices
+from test_graph import FakeChat, FakeEmbedder, FakeGitHub, seed_index
+
+SECRET = "local-approval-secret"
+
+
+class FlakyGitHub(FakeGitHub):
+    fail_labels = False
+
+    def add_labels(self, number, labels):
+        if self.fail_labels:
+            raise RuntimeError("GitHub down")
+        super().add_labels(number, labels)
+
+
+@pytest.fixture
+def setup(tmp_path):
+    db = tmp_path / "app.db"
+    seed_index(db)
+    init_db(db)
+    save_delivery(db, "d1", "me/sandbox", 1, "Login crashes", "")
+    github = FlakyGitHub(body="<script>alert(1)</script>")
+    runs = Runs(GraphServices(github, FakeEmbedder(), FakeChat(), db), InMemorySaver())
+    runs.process_pending()
+    client = TestClient(create_app(runs, SECRET, worker=False), base_url="http://127.0.0.1")
+    client.auth = ("me", SECRET)
+    return client, runs, github
+
+
+def token(client):
+    return re.search(r"name=csrf value='(\w+)'", client.get("/run/issue-1").text)[1]
+
+
+def send(client, action, **fields):
+    data = {"csrf": token(client), "action": action, "labels": ["bug"], **fields}
+    return client.post("/run/issue-1", data=data, follow_redirects=False)
+
+
+def draft_reply(runs):
+    return runs.state("issue-1").values["draft"]["reply"]
+
+
+def test_secret_is_required(setup):
+    client = setup[0]
+    client.auth = ("me", "wrong")
+    assert client.get("/").status_code == 401
+
+
+def test_drafting_posts_nothing_and_escapes_the_issue(setup):
+    client, _, github = setup
+    page = client.get("/run/issue-1").text
+    assert "<script>" not in page and "&lt;script&gt;" in page
+    assert github.comments(1) == []
+
+
+def test_forged_form_is_refused(setup):
+    client, _, github = setup
+    response = client.post("/run/issue-1", data={"csrf": "x", "action": "approve", "reply": "hi"})
+    assert response.status_code == 403 and github.comments(1) == []
+
+
+def test_reject_posts_nothing(setup):
+    client, _, github = setup
+    send(client, "reject")
+    assert github.comments(1) == []
+
+
+def test_approve_posts_once(setup):
+    client, runs, github = setup
+    form = {"csrf": token(client), "action": "approve", "reply": draft_reply(runs), "labels": "bug"}
+    first = client.post("/run/issue-1", data=form, follow_redirects=False)
+    second = client.post("/run/issue-1", data=form, follow_redirects=False)
+    assert (first.status_code, second.status_code) == (303, 409)
+    assert len(github.comments(1)) == 1 and github.labelled == ["bug"]
+
+
+def test_edited_text_is_what_gets_posted(setup):
+    client, _, github = setup
+    send(client, "approve", reply="My own words")
+    assert github.comments(1)[0].startswith("My own words")
+
+
+def test_retry_after_partial_failure_does_not_duplicate(setup):
+    client, runs, github = setup
+    github.fail_labels = True
+    assert send(client, "approve", reply=draft_reply(runs)).status_code == 502
+    assert len(github.comments(1)) == 1
+    github.fail_labels = False
+    assert send(client, "retry").status_code == 303
+    assert len(github.comments(1)) == 1 and github.labelled == ["bug"]
+
+
+def test_existing_run_is_not_overwritten(setup):
+    _, runs, _ = setup
+    save_delivery(runs.services.db_path, "d2", "me/sandbox", 1, "again", "")
+    before = runs.state("issue-1").values["run_id"]
+    runs.process_pending()
+    assert runs.state("issue-1").values["run_id"] == before

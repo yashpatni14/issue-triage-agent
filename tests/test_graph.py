@@ -29,6 +29,15 @@ class FakeGitHub:
     def labels(self):
         return ["bug", "question", "needs-info"]
 
+    def comments(self, number):
+        return list(getattr(self, "posted", []))
+
+    def create_comment(self, number, body):
+        self.posted = self.comments(number) + [body]
+
+    def add_labels(self, number, labels):
+        self.labelled = labels
+
 
 class FakeChat:
     def __init__(

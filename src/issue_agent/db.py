@@ -23,6 +23,21 @@ def init_db(path: Path) -> None:
         db.execute(SCHEMA)
 
 
+def pending_deliveries(path: Path) -> list[tuple[str, int]]:
+    with closing(sqlite3.connect(path)) as db:
+        return db.execute(
+            "SELECT delivery_id, issue_number FROM deliveries "
+            "WHERE status = 'pending' ORDER BY received_at"
+        ).fetchall()
+
+
+def set_status(path: Path, delivery_id: str, status: str) -> None:
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute(
+            "UPDATE deliveries SET status = ? WHERE delivery_id = ?", (status, delivery_id)
+        )
+
+
 def save_delivery(
     path: Path, delivery_id: str, repo: str, issue_number: int, title: str, body: str
 ) -> bool:

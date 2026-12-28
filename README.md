@@ -65,6 +65,14 @@ Before syncing after this milestone's dependency changes, regenerate the lock:
     uv lock
     uv sync
 
+## Approval page
+
+    uv run --env-file .env uvicorn issue_agent.approval:create_app --factory --port 8001
+
+Open http://127.0.0.1:8001 and sign in with any name and `APPROVAL_SECRET`.
+This process also drafts replies for queued webhooks. The token needs Issues
+read and write. Nothing is posted unless you approve. Never tunnel port 8001.
+
 ## Security so far
 
 - HMAC SHA-256 check on the raw body, compared in constant time.
