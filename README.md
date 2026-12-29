@@ -73,6 +73,14 @@ Open http://127.0.0.1:8001 and sign in with any name and `APPROVAL_SECRET`.
 This process also drafts replies for queued webhooks. The token needs Issues
 read and write. Nothing is posted unless you approve. Never tunnel port 8001.
 
+## Memory
+
+After an approved comment and labels are posted, the final reply is stored
+locally with the issue. Up to two similar ones are shown to the model as
+untrusted examples, never as evidence. An issue never retrieves its own answer.
+Human edits are recorded. Delete `data/app.db` and `data/checkpoints.db` to
+start clean (this also removes the index and run history).
+
 ## Security so far
 
 - HMAC SHA-256 check on the raw body, compared in constant time.

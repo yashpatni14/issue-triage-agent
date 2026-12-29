@@ -31,7 +31,7 @@ MAX_CODE_HITS = 3
 MAX_CODE_CHARS = 1_500
 MAX_SIMILAR_CHARS = 500
 MAX_GRAPH_STEPS = 12
-MAX_APPROVED_MEMORIES = 3
+MAX_APPROVED_MEMORIES = 2
 
 
 MORE_INFO_PATTERNS = (
@@ -447,12 +447,8 @@ def _post(
         state.get("original_draft") or state["draft"]
     )
 
-    run_id = state.get("run_id")
-
-    if not run_id:
-        raise RuntimeError(
-            "Cannot save an approved memory without a run ID."
-        )
+    # Drafts made before run IDs existed can still be approved.
+    run_id = state.get("run_id") or f"issue-{number}"
 
     if not services.repo:
         raise RuntimeError(

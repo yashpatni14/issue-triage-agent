@@ -41,12 +41,12 @@ def build_user_prompt(
     bounded_memories = [
         {
             "issue_number": memory["issue_number"],
-            "title": str(memory["issue_title"])[:300],
-            "body": str(memory["issue_body"])[:800],
+            "title": str(memory["issue_title"])[:150],
+            "body": str(memory["issue_body"])[:300],
             "approved_labels": memory["final_labels"][:10],
-            "approved_reply": str(memory["final_reply"])[:1000],
+            "approved_reply": str(memory["final_reply"])[:500],
         }
-        for memory in (approved_memories or [])[:3]
+        for memory in (approved_memories or [])[:2]
     ]
 
     return (

@@ -38,7 +38,7 @@ class OllamaChat:
                 "model": self.model,
                 "stream": False,
                 "format": TriageDraft.model_json_schema(),
-                "options": {"temperature": 0, "num_predict": 900, "num_ctx": 4096},
+                "options": {"temperature": 0, "num_predict": 900, "num_ctx": 6144},
                 "messages": [
                     {"role": "system", "content": SYSTEM_PROMPT},
                     {"role": "user", "content": user_prompt[:24000]},

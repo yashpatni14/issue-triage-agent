@@ -34,3 +34,13 @@ def test_new_run_forgets_old_decision(tmp_path):
 
     again = graph.invoke({"issue_number": 1}, config)
     assert again["approval"] is None
+
+
+def test_long_memories_are_cut_down():
+    from issue_agent.prompts import build_user_prompt
+
+    memory = {"issue_number": 9, "issue_title": "t" * 5000, "issue_body": "b" * 5000,
+              "final_labels": ["bug"], "final_reply": "r" * 5000}
+    prompt = build_user_prompt({"title": "x", "body": ""}, [], [], [], {}, [memory] * 5)
+
+    assert len(prompt) < 2_600
