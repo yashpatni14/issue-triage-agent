@@ -106,6 +106,7 @@ def _default_runs() -> Runs:
         ),
         chat=build_chat(),
         db_path=Path(os.getenv("DB_PATH", "data/app.db")),
+        repo=os.environ["ALLOWED_REPO"],
     )
     return Runs(services, checkpointer)
 

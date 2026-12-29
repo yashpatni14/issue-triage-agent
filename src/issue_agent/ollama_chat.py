@@ -22,6 +22,7 @@ class OllamaChat:
         allowed_labels: list[str],
         similar_issues: list[dict],
         code_evidence: list[dict],
+        approved_memories: list[dict] | None = None,
     ) -> TriageDraft:
         user_prompt = build_user_prompt(
             issue,
@@ -29,6 +30,7 @@ class OllamaChat:
             similar_issues,
             code_evidence,
             TriageDraft.model_json_schema(),
+            approved_memories,
         )
         response = httpx.post(
             f"{self.url}/api/chat",
@@ -36,7 +38,7 @@ class OllamaChat:
                 "model": self.model,
                 "stream": False,
                 "format": TriageDraft.model_json_schema(),
-                "options": {"temperature": 0, "num_predict": 900, "num_ctx": 4096},
+                "options": {"temperature": 0, "num_predict": 900, "num_ctx": 6144},
                 "messages": [
                     {"role": "system", "content": SYSTEM_PROMPT},
                     {"role": "user", "content": user_prompt[:24000]},
