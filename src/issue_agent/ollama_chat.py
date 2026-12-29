@@ -4,7 +4,7 @@ import json
 
 import httpx
 
-from issue_agent.prompts import SYSTEM_PROMPT, build_user_prompt
+from issue_agent.prompts import review_request, SYSTEM_PROMPT, build_user_prompt
 from issue_agent.schemas import TriageDraft
 
 
@@ -23,6 +23,7 @@ class OllamaChat:
         similar_issues: list[dict],
         code_evidence: list[dict],
         approved_memories: list[dict] | None = None,
+        previous_draft: dict | None = None,
     ) -> TriageDraft:
         user_prompt = build_user_prompt(
             issue,
@@ -32,6 +33,8 @@ class OllamaChat:
             TriageDraft.model_json_schema(),
             approved_memories,
         )
+        if previous_draft:
+            user_prompt += review_request(previous_draft)
         response = httpx.post(
             f"{self.url}/api/chat",
             json={
@@ -47,7 +50,9 @@ class OllamaChat:
             timeout=self.timeout,
         )
         response.raise_for_status()
-        print("Prompt tokens:", response.json().get("prompt_eval_count"))
+        data = response.json()
+        self.last_usage = (data.get("prompt_eval_count", 0), data.get("eval_count", 0))
+        print("Prompt tokens:", self.last_usage[0])
         content = response.json()["message"]["content"]
         # Strict schema validation happens again in Pydantic, not in the prompt.
         return TriageDraft.model_validate(json.loads(content))

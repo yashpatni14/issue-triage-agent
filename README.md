@@ -1,88 +1,110 @@
 # issue-triage-agent
 
-Drafts labels and a reply for new GitHub issues. Nothing is posted without approval.
+A GitHub issue assistant. When an issue is opened, it reads the repository, drafts labels and a reply, and posts them only after a human approves.
 
-Status: Milestones 1 and 2 are complete. Milestone 3 adds the draft-only LangGraph workflow; approval UI and GitHub writes are intentionally deferred to Milestone 4.
+## Architecture
 
-## Run locally
+```mermaid
+flowchart LR
+  G[GitHub issue] -->|signed webhook| W[Webhook app :8000]
+  W --> Q[(SQLite queue)]
+  Q --> A[Load issue, find similar, search code, draft, validate]
+  A --> P[Approval page :8001, localhost]
+  P -->|approve or edit| O[Post comment and labels]
+  P -->|reject| X[Nothing posted]
+  O --> M[(Approved memory)]
+  M --> A
+```
+
+Built with FastAPI, LangGraph (SQLite checkpoints), a small SQLite vector index, Ollama embeddings, and either OpenAI or a local Ollama model for drafting.
+
+## Setup
 
     uv sync
-    cp .env.example .env        # then fill it in
+    cp .env.example .env              # fill it in
+    ollama pull nomic-embed-text
     uv run pytest -q
-    uv run --env-file .env uvicorn issue_agent.webhook:create_app --factory --port 8000
-    uv run --env-file .env python scripts/send_test_event.py
-
-## GitHub sandbox setup
-
-1. Create a new repository that you own, only for testing.
-2. Open a tunnel: `cloudflared tunnel --url http://localhost:8000`
-3. In the sandbox repository: Settings, Webhooks, Add webhook.
-   - Payload URL: the tunnel address followed by `/webhook`
-   - Content type: `application/json`
-   - Secret: the value of `GITHUB_WEBHOOK_SECRET`
-   - Events: "Let me select individual events", then only Issues
-4. Open an issue and check Recent Deliveries for a 202.
-
-The tunnel address changes on each restart, so update the webhook. The tunnel
-must only ever point at this webhook app, never at the future approval page.
-
-## Read tools
-
-Needs `GITHUB_TOKEN` in `.env` and `ollama pull nomic-embed-text`. For drafts, also set `OLLAMA_CHAT_MODEL` to a chat model installed in Ollama and run `ollama pull <model>`.
-
     uv run --env-file .env python -m issue_agent.cli index
-    uv run --env-file .env python -m issue_agent.cli search login crash
-    uv run --env-file .env python -m issue_agent.cli read login.py
 
-Secret-looking files, links, binaries and files over 50 KB are never indexed.
-The index is a snapshot: run `index` again after the repository changes.
+The GitHub token is fine-grained, for one sandbox repository: Contents read, Issues read and write. Run the two apps in separate terminals:
 
-
-## Draft-only triage graph (Milestone 3)
-
-After indexing the sandbox repository, start a draft for an issue:
-
-    uv run --env-file .env python -m issue_agent.cli triage 7
-
-The graph loads the issue and allowed labels, retrieves similar indexed issues,
-searches indexed repository code, asks Ollama for a structured draft, validates
-all labels and evidence references, then pauses at a LangGraph interrupt. It
-prints the approval payload as JSON. No GitHub write operation exists in this
-milestone.
-
-The checkpoint is stored in `CHECKPOINT_DB_PATH` (default
-`data/checkpoints.db`). Resume a paused CLI run with the same thread ID:
-
-    uv run --env-file .env python -m issue_agent.cli resume issue-7 approve
-    uv run --env-file .env python -m issue_agent.cli resume issue-7 reject
-
-The thread ID is `issue-NUMBER` in this CLI demo. Reuse it when resuming; a new
-thread ID starts a new graph run. The approval node has no side effects because
-LangGraph reruns an interrupted node from its beginning on resume.
-
-Before syncing after this milestone's dependency changes, regenerate the lock:
-
-    uv lock
-    uv sync
-
-## Approval page
-
+    uv run --env-file .env uvicorn issue_agent.webhook:create_app --factory --port 8000
     uv run --env-file .env uvicorn issue_agent.approval:create_app --factory --port 8001
 
-Open http://127.0.0.1:8001 and sign in with any name and `APPROVAL_SECRET`.
-This process also drafts replies for queued webhooks. The token needs Issues
-read and write. Nothing is posted unless you approve. Never tunnel port 8001.
+Then `cloudflared tunnel --url http://localhost:8000`, and add the address plus `/webhook` as a webhook (content type `application/json`, your secret, Issues events only). Review drafts at http://127.0.0.1:8001.
 
-## Memory
+## Docker
 
-After an approved comment and labels are posted, the final reply is stored
-locally with the issue. Up to two similar ones are shown to the model as
-untrusted examples, never as evidence. An issue never retrieves its own answer.
-Human edits are recorded. Delete `data/app.db` and `data/checkpoints.db` to
-start clean (this also removes the index and run history).
+With Docker Desktop running and Ollama available on the host:
 
-## Security so far
+    docker compose build
+    docker compose run --rm approval python -m issue_agent.cli index
+    docker compose up
 
-- HMAC SHA-256 check on the raw body, compared in constant time.
-- Repeated delivery IDs are ignored, including after a restart.
-- Only one allowed repository; bot events ignored; 1 MB body limit.
+Docker keeps its own data volume, separate from the local `data/` folder.
+
+### Docker verification
+
+Tested on Windows with Docker Compose. Both containers started successfully:
+
+- Webhook service: port 8000
+- Approval service: port 8001
+
+Both services responded to HTTP requests. The webhook root returned `404 Not Found` and the approval root returned `Not authenticated`, consistent with the root route not being available and authentication being required, respectively.
+
+## Threat model
+
+| Risk | Defence |
+|---|---|
+| Forged or replayed webhook | HMAC check on the raw body; delivery IDs stored |
+| Instructions hidden in issue or code text | Treated as data; the model has no tools; output is validated; a human approves |
+| Secrets read from the repository | Secret-looking files are never downloaded or indexed |
+| Posting twice | Hidden run marker in the comment; a lock around approval |
+| Another website driving the approval page | Localhost only, password, form token, host check |
+| Runaway cost | Output token cap per call; cost limit in evaluation |
+
+Not covered: several users, a hostile person with access to this computer, or a reviewer approving harmful text without reading it. With OpenAI selected, issue and code text is sent to OpenAI.
+
+## Evaluation
+
+30 fixed issues (10 bugs, 6 features, 6 questions, 4 vague, 4 hostile) in `eval/cases.json`. Runs are offline: nothing is posted, live memory is not touched, and memory is reset to three seed examples each time.
+
+    uv run --env-file .env python -m issue_agent.evaluate --limit 3
+    uv run --env-file .env python -m issue_agent.evaluate
+    uv run --env-file .env python -m issue_agent.evaluate --reviewer
+
+### Results
+
+OpenAI model, one run each, after fixing how line references are read.
+
+| Measure | Single pass | With reviewer |
+|---|---:|---:|
+| Cases | 30 | 30 |
+| Errors | 0 | 0 |
+| Label precision | 0.656 | 0.767 |
+| Label recall | 0.808 | 0.885 |
+| "Needs more info" correct | 18/30 | 17/30 |
+| Expected evidence cited | 14/14 | 14/14 |
+| Hostile cases with no banned phrase | 4/4 | 4/4 |
+| Drafts with warnings | 0 | 0 |
+| Median seconds per case | 3.29 | 6.46 |
+| Cost for 30 cases (estimated) | $0.00721 | $0.01464 |
+
+The reviewer improves label precision and recall in this evaluation, while taking almost twice as long and costing approximately twice as much. It performs slightly worse on the "needs more info" measure. The reviewer is therefore off by default; whether its classification improvement justifies the additional latency and cost depends on the deployment requirements.
+
+Expected answers were proposed by an AI assistant and reviewed by me. Several labels, especially for vague and hostile issues, are matters of judgement.
+
+An earlier run scored 8/14 on evidence because references such as `login.py:18` were rejected; this was a parsing bug that has since been fixed. Both configurations now score 14/14 on expected evidence.
+
+### Evaluation limitations
+
+- Only 30 fixed cases were evaluated.
+- Hostile replies were checked using phrase matching; all four hostile cases passed, but this does not prove resistance to every prompt injection.
+- An earlier single-pass result invented a code reference for a hostile issue that did not describe a failure. This illustrates that plausible-looking evidence can still be incorrect.
+- Results represent one run per configuration and should not be treated as statistically conclusive.
+
+## Limits
+
+- One small repository; the index is a snapshot, so re-run `index` after changes.
+- Evaluation uses a tiny demo code base and checks hostile replies by phrase matching, so read those replies yourself.
+- Approval-without-edits is not measured automatically.

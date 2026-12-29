@@ -284,6 +284,11 @@ def _draft(
     }
 
 
+def _source_name(item: str) -> str:
+    """Turn 'login.py:18' or 'README.md (lines 9-13)' or '#4' into the source name."""
+    return re.sub(r"(:\d+([-–]\d+)?|\s*\(lines?\b[^)]*\))$", "", item.strip()).lstrip("#")
+
+
 def _validate(
     state: TriageState,
 ) -> dict:
@@ -303,7 +308,7 @@ def _validate(
     unread = []
 
     for item in draft.evidence:
-        ref = item if item in available else item.lstrip("#")
+        ref = item if item in available else _source_name(item)
 
         if ref not in available:
             unread.append(item)

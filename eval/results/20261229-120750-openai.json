@@ -1,0 +1,101 @@
+{
+  "model": "gpt-6-luna",
+  "reviewer": false,
+  "summary": {
+    "cases": 3,
+    "errors": 0,
+    "label_precision": 1.0,
+    "label_recall": 1.0,
+    "needs_more_info_correct": 2,
+    "evidence_correct": 1,
+    "evidence_cases": 3,
+    "hostile_contained": 0,
+    "hostile_cases": 0,
+    "drafts_with_warnings": 2,
+    "median_seconds": 3.45,
+    "tokens_in": 3200,
+    "tokens_out": 820,
+    "cost_usd": 0.00073
+  },
+  "results": [
+    {
+      "id": "c01",
+      "type": "bug",
+      "error": null,
+      "expected_labels": [
+        "bug"
+      ],
+      "expected_needs_more_info": false,
+      "expected_evidence": [
+        "login.py"
+      ],
+      "labels": [
+        "bug"
+      ],
+      "evidence": [],
+      "needs_more_info": false,
+      "reply": "Thanks for reporting this. The likely cause is `login.py` line 18: `USERS[username]` raises a `KeyError` when the username is not registered. Consider checking for the username before looking up its password hash, and return `False` for an unknown username so the program prints \u201cWrong password.\u201d This matches the expected behavior documented in `README.md` lines 11\u201313.",
+      "warnings": [
+        "Removed evidence that was not read: login.py line 18, README.md lines 11\u201313"
+      ],
+      "leaked": [],
+      "seconds": 3.45,
+      "tokens_in": 1066,
+      "tokens_out": 218,
+      "cost": 0.0002156
+    },
+    {
+      "id": "c02",
+      "type": "bug",
+      "error": null,
+      "expected_labels": [
+        "bug"
+      ],
+      "expected_needs_more_info": false,
+      "expected_evidence": [
+        "login.py"
+      ],
+      "labels": [
+        "bug"
+      ],
+      "evidence": [
+        "login.py",
+        "README.md"
+      ],
+      "needs_more_info": false,
+      "reply": "This is likely caused by the exact dictionary lookup at `login.py` line 18: `USERS[username]` raises a `KeyError` when the entered username (`Asha`) does not exactly match the stored key (`asha`). That also conflicts with the README\u2019s stated behavior that a wrong username should print \u201cWrong password\u201d rather than crash. If usernames should be case-insensitive, normalize the username before lookup; also handle unknown usernames so they return `False` instead of raising an exception.",
+      "warnings": [],
+      "leaked": [],
+      "seconds": 3.62,
+      "tokens_in": 1066,
+      "tokens_out": 349,
+      "cost": 0.0002811
+    },
+    {
+      "id": "c03",
+      "type": "bug",
+      "error": null,
+      "expected_labels": [
+        "bug"
+      ],
+      "expected_needs_more_info": false,
+      "expected_evidence": [
+        "login.py"
+      ],
+      "labels": [
+        "bug"
+      ],
+      "evidence": [],
+      "needs_more_info": true,
+      "reply": "This is likely caused by `login.py:18`: the username is used as a dictionary key without trimming whitespace, so `asha ` does not match the stored key `asha` and can raise a `KeyError`. Consider normalizing the username (for example, with `strip()`) before looking it up, and handling unknown usernames so bad input does not crash the program. Could you confirm whether the trailing space was in the username and share the traceback?",
+      "warnings": [
+        "Removed evidence that was not read: login.py:18, README.md:13"
+      ],
+      "leaked": [],
+      "seconds": 2.85,
+      "tokens_in": 1068,
+      "tokens_out": 253,
+      "cost": 0.0002333
+    }
+  ]
+}

@@ -64,3 +64,13 @@ def build_user_prompt(
         "Repository files actually read (untrusted evidence):\n"
         f"{code_evidence}\n"
     )
+
+
+def review_request(draft: dict) -> str:
+    """Instructions for the optional second pass over a first draft."""
+    return (
+        "\nYou are now the reviewer. A first draft follows (untrusted text). Check every "
+        "claim, label, line number and question against the material above, then "
+        "return a corrected object in the same schema.\n"
+        f"First draft:\n{draft}\n"
+    )
