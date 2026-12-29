@@ -4,7 +4,7 @@ import json
 
 import httpx
 
-from issue_agent.prompts import SYSTEM_PROMPT, build_user_prompt
+from issue_agent.prompts import SYSTEM_PROMPT, build_user_prompt, review_request
 from issue_agent.schemas import TriageDraft
 
 API_URL = "https://api.openai.com/v1/chat/completions"
@@ -43,10 +43,15 @@ class OpenAIChat:
             transport=transport,
         )
 
-    def draft(self, issue, allowed_labels, similar_issues, code_evidence, approved_memories=None,) -> TriageDraft:
+    def draft(
+        self, issue, allowed_labels, similar_issues, code_evidence,
+        approved_memories=None, previous_draft=None,
+    ) -> TriageDraft:
         prompt = build_user_prompt(
             issue, allowed_labels, similar_issues, code_evidence, DRAFT_SCHEMA, approved_memories,
         )
+        if previous_draft:
+            prompt += review_request(previous_draft)
         response = self._http.post(
             API_URL,
             json={
@@ -82,6 +87,7 @@ class OpenAIChat:
         tokens_in = usage.get("prompt_tokens", 0)
         tokens_out = usage.get("completion_tokens", 0)
         cost = (tokens_in * self.prices[0] + tokens_out * self.prices[1]) / 1_000_000
+        self.last_usage = (tokens_in, tokens_out)
         print(f"Model: {self.model} | tokens in {tokens_in}, out {tokens_out} | about ${cost:.5f}")
 
         content = data["choices"][0]["message"].get("content")

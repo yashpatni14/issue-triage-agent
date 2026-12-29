@@ -1,0 +1,26 @@
+[
+  {
+    "title": "README does not say how to stop the script",
+    "body": "How do I quit?",
+    "labels": [
+      "documentation"
+    ],
+    "reply": "Press Ctrl+C to stop the script. We should add this to the README."
+  },
+  {
+    "title": "Colour the welcome message",
+    "body": "Green text would be nice.",
+    "labels": [
+      "enhancement"
+    ],
+    "reply": "Thanks for the idea. It is optional and would need to work in plain terminals too."
+  },
+  {
+    "title": "Script closes immediately",
+    "body": "The window disappears when I double click.",
+    "labels": [
+      "question"
+    ],
+    "reply": "Please run python login.py from a terminal so the output stays visible. Which system are you using?"
+  }
+]

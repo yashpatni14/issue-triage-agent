@@ -4,9 +4,17 @@ import os
 
 from issue_agent.ollama_chat import OllamaChat
 from issue_agent.openai_chat import OpenAIChat
+from issue_agent.reviewer import ReviewedChat
 
 
 def build_chat():
+    chat = _build_model()
+    if os.getenv("REVIEWER", "false").strip().lower() == "true":
+        return ReviewedChat(chat)
+    return chat
+
+
+def _build_model():
     provider = os.getenv("CHAT_PROVIDER", "ollama").strip().lower()
     if provider == "openai":
         return OpenAIChat(
