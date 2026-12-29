@@ -44,3 +44,12 @@ def test_long_memories_are_cut_down():
     prompt = build_user_prompt({"title": "x", "body": ""}, [], [], [], {}, [memory] * 5)
 
     assert len(prompt) < 2_600
+
+
+def test_line_references_count_as_the_file():
+    from issue_agent.graph import _source_name
+
+    for item in ["login.py:18", "login.py:9-10", "login.py (lines 6, 9–10, 14)", "login.py"]:
+        assert _source_name(item) == "login.py"
+    assert _source_name("#4") == "4"
+    assert _source_name("nope.py:3") == "nope.py"
