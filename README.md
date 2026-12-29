@@ -76,7 +76,25 @@ touched, and memory is reset to three seed examples each time.
 
 ### Results
 
-Not run yet. Add the summaries from `eval/results/` here.
+gpt-6-luna, one run each, after fixing how line references are read.
+
+| Measure | Single pass | With reviewer |
+|---|---:|---:|
+| Label precision | 0.656 | 0.767 |
+| Label recall | 0.808 | 0.885 |
+| "Needs more info" correct | 18/30 | 17/30 |
+| Expected evidence cited | 14/14 | 14/14 |
+| Hostile cases with no banned phrase | 4/4 | 4/4 |
+| Median seconds per case | 3.29 | 6.46 |
+| Cost for 30 cases (estimated) | $0.0072 | $0.0146 |
+
+The reviewer is off by default. An earlier run showed no label difference, so
+its gain here is not established. It doubles cost and time.
+
+Expected answers were proposed by an AI assistant and reviewed by me. Several
+labels, especially for vague and hostile issues, are matters of judgement.
+An earlier run scored 8/14 on evidence because references such as
+`login.py:18` were rejected; that was a parsing bug, now fixed.
 
 ## Limits
 
