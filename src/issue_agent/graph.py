@@ -2,6 +2,7 @@
 """Milestone 3 LangGraph workflow.
 
 Only the post node writes to GitHub, and only after a human approves or edits.
+Approved outcomes are saved to local memory after GitHub operations succeed.
 """
 
 from __future__ import annotations
@@ -15,7 +16,12 @@ from typing import Any, TypedDict
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import interrupt
 
-from issue_agent.index import read_file, search
+from issue_agent.db import init_db, save_approved_memory
+from issue_agent.index import (
+    read_file,
+    search,
+    search_approved_memories,
+)
 from issue_agent.schemas import ApprovalDecision, TriageDraft
 
 
@@ -25,9 +31,9 @@ MAX_CODE_HITS = 3
 MAX_CODE_CHARS = 1_500
 MAX_SIMILAR_CHARS = 500
 MAX_GRAPH_STEPS = 12
+MAX_APPROVED_MEMORIES = 3
 
 
-# Phrases that actually ask the reporter for something.
 MORE_INFO_PATTERNS = (
     r"\bplease (provide|share|send|attach|include|confirm)\b",
     r"\b(could|can|would) you\b",
@@ -46,10 +52,13 @@ class TriageState(TypedDict, total=False):
     allowed_labels: list[str]
 
     similar_issues: list[dict[str, Any]]
+    approved_memories: list[dict[str, Any]]
+
     code_evidence: list[dict[str, str]]
     read_evidence: dict[str, str]
 
     draft: dict[str, Any]
+    original_draft: dict[str, Any]
     evidence: list[str]
 
     validation_errors: list[str]
@@ -63,6 +72,7 @@ class GraphServices:
     embedder: Any
     chat: Any
     db_path: Path
+    repo: str = ""
 
 
 def _needs_more_info(reply: str, issue_body: str) -> bool:
@@ -106,6 +116,8 @@ def _load_issue(
 ) -> dict:
     """Retrieve and normalize the GitHub issue."""
 
+    init_db(services.db_path)
+
     issue = services.github.issue(
         int(state["issue_number"])
     )
@@ -119,9 +131,10 @@ def _load_issue(
     return {
         "issue": issue,
         "allowed_labels": services.github.labels(),
-        "approval": None,  # forget any decision from an earlier run
+        "approval": None,
         "posted": False,
         "run_id": uuid.uuid4().hex,
+        "original_draft": None,
     }
 
 
@@ -129,7 +142,7 @@ def _find_similar_issues(
     state: TriageState,
     services: GraphServices,
 ) -> dict:
-    """Find related previously indexed issues."""
+    """Find related indexed issues and previously approved memories."""
 
     issue = state["issue"]
 
@@ -155,8 +168,18 @@ def _find_similar_issues(
         for hit in hits
     ]
 
+    memories = search_approved_memories(
+        services.db_path,
+        services.repo,
+        int(issue["number"]),
+        query,
+        services.embedder,
+        k=MAX_APPROVED_MEMORIES,
+    )
+
     return {
         "similar_issues": similar,
+        "approved_memories": memories,
     }
 
 
@@ -202,16 +225,17 @@ def _search_repo(
         if content is None:
             continue
 
-        # Keep complete retrieved content for evidence validation.
         read_evidence[path] = content
 
-        # Limit model context size.
         code_evidence.append(
             {
                 "path": path,
                 "text": "\n".join(
                     f"{number}: {line}"
-                    for number, line in enumerate(content[:MAX_CODE_CHARS].splitlines(), 1)
+                    for number, line in enumerate(
+                        content[:MAX_CODE_CHARS].splitlines(),
+                        1,
+                    )
                 ),
             }
         )
@@ -242,6 +266,7 @@ def _draft(
         state["allowed_labels"],
         state.get("similar_issues", []),
         state.get("code_evidence", []),
+        approved_memories=state.get("approved_memories", []),
     )
 
     if not isinstance(draft, TriageDraft):
@@ -268,25 +293,43 @@ def _validate(
     allowed = set(state["allowed_labels"])
     available = set(state.get("read_evidence", {}))
 
-    labels = [name for name in draft.labels if name in allowed]
+    labels = [
+        name
+        for name in draft.labels
+        if name in allowed
+    ]
 
     evidence = []
     unread = []
+
     for item in draft.evidence:
         ref = item if item in available else item.lstrip("#")
+
         if ref not in available:
             unread.append(item)
         elif ref not in evidence:
             evidence.append(ref)
 
     errors = []
-    unknown = sorted(set(draft.labels) - allowed)
-    if unknown:
-        errors.append("Removed unknown labels: " + ", ".join(unknown))
-    if unread:
-        errors.append("Removed evidence that was not read: " + ", ".join(unread))
 
-    draft = draft.model_copy(update={"labels": labels, "evidence": evidence})
+    unknown = sorted(set(draft.labels) - allowed)
+
+    if unknown:
+        errors.append(
+            "Removed unknown labels: " + ", ".join(unknown)
+        )
+
+    if unread:
+        errors.append(
+            "Removed evidence that was not read: " + ", ".join(unread)
+        )
+
+    draft = draft.model_copy(
+        update={
+            "labels": labels,
+            "evidence": evidence,
+        }
+    )
 
     return {
         "draft": draft.model_dump(),
@@ -314,19 +357,13 @@ def _wait_for_approval(
         response_schema=ApprovalDecision,
     )
 
-    if not isinstance(
-        decision,
-        ApprovalDecision,
-    ):
-        decision = ApprovalDecision.model_validate(
-            decision
-        )
+    if not isinstance(decision, ApprovalDecision):
+        decision = ApprovalDecision.model_validate(decision)
 
     # ----------------------------------------------
     # HUMAN EDIT
     # ----------------------------------------------
     if decision.action == "edit":
-
         labels = (
             decision.labels
             if decision.labels is not None
@@ -338,6 +375,9 @@ def _wait_for_approval(
             if decision.reply is not None
             else state["draft"]["reply"]
         )
+
+        # Preserve the validated model draft before human changes.
+        original_draft = state["draft"]
 
         edited = TriageDraft.model_validate(
             {
@@ -352,9 +392,7 @@ def _wait_for_approval(
             state["issue"],
         )
 
-        allowed = set(
-            state["allowed_labels"]
-        )
+        allowed = set(state["allowed_labels"])
 
         unknown = sorted(
             set(edited.labels) - allowed
@@ -379,15 +417,16 @@ def _wait_for_approval(
             "draft": edited.model_dump(),
             "evidence": edited.evidence,
             "approval": decision.model_dump(),
+            "original_draft": original_draft,
         }
 
     # ----------------------------------------------
     # HUMAN APPROVAL OR REJECTION
     # ----------------------------------------------
-
     return {
         "approval": decision.model_dump(),
         "evidence": state["draft"]["evidence"],
+        "original_draft": state["draft"],
     }
 
 
@@ -395,26 +434,103 @@ def _post(
     state: TriageState,
     services: GraphServices,
 ) -> dict:
-    """Publish the approved draft. Safe to run again after a partial failure."""
+    """Publish an approved draft and save its memory after GitHub succeeds."""
 
-    number = state["issue"]["number"]
-    draft = TriageDraft.model_validate(state["draft"])
+    number = int(state["issue"]["number"])
+    issue = state["issue"]
+
+    draft = TriageDraft.model_validate(
+        state["draft"]
+    )
+
+    original = TriageDraft.model_validate(
+        state.get("original_draft") or state["draft"]
+    )
+
+    run_id = state.get("run_id")
+
+    if not run_id:
+        raise RuntimeError(
+            "Cannot save an approved memory without a run ID."
+        )
+
+    if not services.repo:
+        raise RuntimeError(
+            "GraphServices.repo must be configured."
+        )
+
     # Hidden in the rendered comment. It identifies this approval on a retry.
-    marker = f"<!-- issue-triage-agent:{state.get('run_id') or number} -->"
+    marker = f"<!-- issue-triage-agent:{run_id} -->"
 
-    if not any(marker in body for body in services.github.comments(number)):
-        services.github.create_comment(number, f"{draft.reply[:7900]}\n\n{marker}")
+    existing_comments = services.github.comments(number)
 
-    labels = [name for name in draft.labels if name in state["allowed_labels"]]
+    if not any(
+        marker in body
+        for body in existing_comments
+    ):
+        services.github.create_comment(
+            number,
+            f"{draft.reply[:7900]}\n\n{marker}",
+        )
+
+    labels = [
+        name
+        for name in draft.labels
+        if name in state["allowed_labels"]
+    ]
+
     if labels:
-        services.github.add_labels(number, labels)
+        services.github.add_labels(
+            number,
+            labels,
+        )
 
-    return {"posted": True}
+    # Embed the issue itself for future similarity searches.
+    memory_text = (
+        f"{issue['title']}\n"
+        f"{issue['body']}"
+    )
+
+    vectors = services.embedder.documents(
+        [memory_text]
+    )
+
+    if len(vectors) != 1:
+        raise RuntimeError(
+            "Expected exactly one approved-memory embedding."
+        )
+
+    save_approved_memory(
+        services.db_path,
+        repo=services.repo,
+        issue_number=number,
+        run_id=run_id,
+        issue_title=issue["title"],
+        issue_body=issue["body"],
+        final_labels=labels,
+        final_reply=draft.reply,
+        embedding=vectors[0],
+        original_labels=original.labels,
+        original_reply=original.reply,
+    )
+
+    return {
+        "posted": True,
+    }
 
 
-def _after_approval(state: TriageState) -> str:
-    action = (state.get("approval") or {}).get("action")
-    return "post" if action in ("approve", "edit") else END
+def _after_approval(
+    state: TriageState,
+) -> str:
+    action = (
+        state.get("approval") or {}
+    ).get("action")
+
+    return (
+        "post"
+        if action in ("approve", "edit")
+        else END
+    )
 
 
 def build_graph(
@@ -469,6 +585,14 @@ def build_graph(
         _wait_for_approval,
     )
 
+    builder.add_node(
+        "post",
+        lambda state: _post(
+            state,
+            services,
+        ),
+    )
+
     builder.add_edge(
         START,
         "load_issue",
@@ -499,18 +623,16 @@ def build_graph(
         "wait_for_approval",
     )
 
-    builder.add_node(
-        "post",
-        lambda state: _post(state, services),
-    )
-
     builder.add_conditional_edges(
         "wait_for_approval",
         _after_approval,
         ["post", END],
     )
 
-    builder.add_edge("post", END)
+    builder.add_edge(
+        "post",
+        END,
+    )
 
     return builder.compile(
         checkpointer=checkpointer

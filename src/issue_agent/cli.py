@@ -179,6 +179,7 @@ def main() -> None:
             embedder=embedder,
             chat=build_chat(),
             db_path=db_path,
+            repo=os.environ["ALLOWED_REPO"],
         )
 
         # --------------------------------------------------

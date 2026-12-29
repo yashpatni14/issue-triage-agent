@@ -51,12 +51,13 @@ class FakeChat:
         self.reply = reply
         self.seen = None
 
-    def draft(self, issue, allowed_labels, similar_issues, code_evidence):
+    def draft(self, issue, allowed_labels, similar_issues, code_evidence, approved_memories=None,):
         self.seen = (
             issue,
             allowed_labels,
             similar_issues,
             code_evidence,
+            approved_memories or [],
         )
         return TriageDraft(
             labels=["bug"],
@@ -102,6 +103,7 @@ def make_graph(
         FakeEmbedder(),
         chat or FakeChat(),
         db_path,
+        repo="me/sandbox",
     )
 
     saver = InMemorySaver()
@@ -257,3 +259,55 @@ def test_unread_evidence_is_removed_and_reported():
 
     assert result["evidence"] == []
     assert "missing.py" in result["validation_errors"][0]
+
+def test_graph_retrieves_approved_memory_and_passes_it_to_chat(tmp_path):
+    from issue_agent.db import init_db, save_approved_memory
+
+    chat = FakeChat()
+    graph, _ = make_graph(tmp_path, chat=chat)
+
+    db_path = tmp_path / "app.db"
+    init_db(db_path)
+
+    # A previous approved issue in the same repository.
+    save_approved_memory(
+        db_path,
+        repo="me/sandbox",
+        issue_number=4,
+        run_id="previous-run",
+        issue_title="Login error",
+        issue_body="Login fails",
+        final_labels=["bug"],
+        final_reply="The login failure was caused by an authentication error.",
+        embedding=[1.0, 0.0],
+    )
+
+    # A memory belonging to the current issue must not be retrieved.
+    save_approved_memory(
+        db_path,
+        repo="me/sandbox",
+        issue_number=7,
+        run_id="current-run",
+        issue_title="Login crashes",
+        issue_body="Login crashes on submit",
+        final_labels=["question"],
+        final_reply="This must not be retrieved.",
+        embedding=[1.0, 0.0],
+    )
+
+    graph.invoke(
+        {"issue_number": 7},
+        invoke_config("issue-7-memory"),
+    )
+
+    assert chat.seen is not None
+
+    approved_memories = chat.seen[4]
+
+    assert len(approved_memories) == 1
+    assert approved_memories[0]["issue_number"] == 4
+    assert approved_memories[0]["final_labels"] == ["bug"]
+    assert (
+        approved_memories[0]["final_reply"]
+        == "The login failure was caused by an authentication error."
+    )

@@ -1,4 +1,5 @@
 import re
+import sqlite3
 
 import pytest
 from fastapi.testclient import TestClient
@@ -10,6 +11,26 @@ from issue_agent.graph import GraphServices
 from test_graph import FakeChat, FakeEmbedder, FakeGitHub, seed_index
 
 SECRET = "local-approval-secret"
+
+def memory_rows(runs):
+    with sqlite3.connect(runs.services.db_path) as db:
+        return db.execute(
+            """
+            SELECT repo, issue_number, run_id, final_labels, final_reply
+            FROM approved_memories
+            """
+        ).fetchall()
+
+
+def edit_rows(runs):
+    with sqlite3.connect(runs.services.db_path) as db:
+        return db.execute(
+            """
+            SELECT original_labels, final_labels,
+                   original_reply, final_reply
+            FROM memory_edits
+            """
+        ).fetchall()
 
 
 class FlakyGitHub(FakeGitHub):
@@ -28,7 +49,7 @@ def setup(tmp_path):
     init_db(db)
     save_delivery(db, "d1", "me/sandbox", 1, "Login crashes", "")
     github = FlakyGitHub(body="<script>alert(1)</script>")
-    runs = Runs(GraphServices(github, FakeEmbedder(), FakeChat(), db), InMemorySaver())
+    runs = Runs(GraphServices(github, FakeEmbedder(), FakeChat(), db, repo="me/sandbox",), InMemorySaver())
     runs.process_pending()
     client = TestClient(create_app(runs, SECRET, worker=False), base_url="http://127.0.0.1")
     client.auth = ("me", SECRET)
@@ -104,3 +125,74 @@ def test_existing_run_is_not_overwritten(setup):
     before = runs.state("issue-1").values["run_id"]
     runs.process_pending()
     assert runs.state("issue-1").values["run_id"] == before
+
+def test_approval_saves_final_memory(setup):
+    client, runs, github = setup
+
+    original_reply = draft_reply(runs)
+
+    response = send(
+        client,
+        "approve",
+        reply=original_reply,
+    )
+
+    assert response.status_code == 303
+
+    rows = memory_rows(runs)
+
+    assert len(rows) == 1
+    assert rows[0][0] == "me/sandbox"
+    assert rows[0][1] == 1
+    assert rows[0][3] == '["bug"]'
+    assert rows[0][4] == original_reply
+    assert edit_rows(runs) == []
+
+
+def test_human_edit_saves_original_and_final_versions(setup):
+    client, runs, github = setup
+    original_reply = draft_reply(runs)
+
+    response = send(
+        client,
+        "approve",
+        reply="Human-edited reply",
+    )
+
+    assert response.status_code == 303
+    assert github.comments(1)[0].startswith("Human-edited reply")
+
+    edits = edit_rows(runs)
+    assert len(edits) == 1
+    assert edits[0][0] == '["bug"]'
+    assert edits[0][1] == '["bug"]'
+    assert edits[0][2] == original_reply
+    assert edits[0][3] == "Human-edited reply"
+
+
+def test_rejection_does_not_save_memory(setup):
+    client, runs, github = setup
+
+    response = send(client, "reject")
+
+    assert response.status_code == 303
+    assert memory_rows(runs) == []
+    assert edit_rows(runs) == []
+
+
+def test_partial_github_failure_saves_memory_only_after_retry(setup):
+    client, runs, github = setup
+    github.fail_labels = True
+
+    response = send(client, "approve", reply="Approved reply")
+
+    assert response.status_code == 502
+    assert len(github.comments(1)) == 1
+    assert memory_rows(runs) == []
+
+    github.fail_labels = False
+    response = send(client, "retry")
+
+    assert response.status_code == 303
+    assert len(github.comments(1)) == 1
+    assert len(memory_rows(runs)) == 1

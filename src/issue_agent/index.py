@@ -76,6 +76,67 @@ def search(path: Path, kind: str, query: str, embedder, k: int = 3, exclude: str
     ]
     return sorted(scored, key=lambda item: item["score"], reverse=True)[:k]
 
+def search_approved_memories(
+    path: Path,
+    repo: str,
+    issue_number: int,
+    query: str,
+    embedder,
+    k: int = 3,
+) -> list[dict]:
+    """Find similar human-approved outcomes within one repository.
+
+    The current issue is excluded so it cannot retrieve its own answer.
+    Approved memories are stored separately from chunks, so rebuild()
+    does not delete them.
+    """
+    if k <= 0:
+        return []
+
+    with closing(_connect(path)) as db:
+        rows = db.execute(
+            """
+            SELECT id, issue_number, issue_title, issue_body,
+                   final_labels, final_reply, embedding
+            FROM approved_memories
+            WHERE repo = ? AND issue_number != ?
+            """,
+            (repo, issue_number),
+        ).fetchall()
+
+    if not rows:
+        return []
+
+    target = embedder.query(query)
+    scored = []
+
+    for row in rows:
+        memory_id, number, title, body, labels, reply, vector_json = row
+        stored_vector = json.loads(vector_json)
+
+        if len(target) != len(stored_vector):
+            raise ValueError(
+                "Query and stored memory embeddings have different dimensions."
+            )
+
+        scored.append(
+            {
+                "memory_id": memory_id,
+                "issue_number": number,
+                "issue_title": title,
+                "issue_body": body,
+                "final_labels": json.loads(labels),
+                "final_reply": reply,
+                "score": round(cosine(target, stored_vector), 3),
+            }
+        )
+
+    return sorted(
+        scored,
+        key=lambda item: item["score"],
+        reverse=True,
+    )[:k]
+
 
 def read_file(path: Path, name: str) -> str | None:
     """Only indexed files can be read: the name is a database key, not a disk path."""

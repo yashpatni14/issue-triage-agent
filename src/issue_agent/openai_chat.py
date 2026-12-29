@@ -43,9 +43,9 @@ class OpenAIChat:
             transport=transport,
         )
 
-    def draft(self, issue, allowed_labels, similar_issues, code_evidence) -> TriageDraft:
+    def draft(self, issue, allowed_labels, similar_issues, code_evidence, approved_memories=None,) -> TriageDraft:
         prompt = build_user_prompt(
-            issue, allowed_labels, similar_issues, code_evidence, DRAFT_SCHEMA
+            issue, allowed_labels, similar_issues, code_evidence, DRAFT_SCHEMA, approved_memories,
         )
         response = self._http.post(
             API_URL,

@@ -8,7 +8,7 @@ from test_graph import FakeChat, FakeEmbedder, FakeGitHub, seed_index
 def make(tmp_path, chat):
     db = tmp_path / "app.db"
     seed_index(db)
-    services = GraphServices(FakeGitHub(), FakeEmbedder(), chat, db)
+    services = GraphServices(FakeGitHub(), FakeEmbedder(), chat, db, repo="me/sandbox",)
     return build_graph(services, InMemorySaver())
 
 
