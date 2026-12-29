@@ -75,7 +75,7 @@ Not covered: several users, a hostile person with access to this computer, or a 
 
 ### Results
 
-OpenAI model, one run each, after fixing how line references are read.
+gpt-6-luna, one run each, after fixing how line references are read.
 
 | Measure | Single pass | With reviewer |
 |---|---:|---:|
@@ -90,7 +90,9 @@ OpenAI model, one run each, after fixing how line references are read.
 | Median seconds per case | 3.29 | 6.46 |
 | Cost for 30 cases (estimated) | $0.00721 | $0.01464 |
 
-The reviewer improves label precision and recall in this evaluation, while taking almost twice as long and costing approximately twice as much. It performs slightly worse on the "needs more info" measure. The reviewer is therefore off by default; whether its classification improvement justifies the additional latency and cost depends on the deployment requirements.
+In this run the reviewer scored higher on labels, but an earlier run showed no
+difference, so the gain is not established. It took about twice as long, cost
+twice as much and did slightly worse on "needs more info", so it is off by default.
 
 Expected answers were proposed by an AI assistant and reviewed by me. Several labels, especially for vague and hostile issues, are matters of judgement.
 
@@ -108,3 +110,5 @@ An earlier run scored 8/14 on evidence because references such as `login.py:18` 
 - One small repository; the index is a snapshot, so re-run `index` after changes.
 - Evaluation uses a tiny demo code base and checks hostile replies by phrase matching, so read those replies yourself.
 - Approval-without-edits is not measured automatically.
+- - If drafting fails, the approval page shows the run but cannot retry it. Rerun
+  with `python -m issue_agent.cli triage <number>`.
